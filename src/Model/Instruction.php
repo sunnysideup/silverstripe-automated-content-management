@@ -719,13 +719,7 @@ class Instruction extends DataObject
         if (in_array($className, (array) ($schema['excluded_models'] ?? []), true)) {
             return false;
         }
-        foreach ((array) ($schema['excluded_models_and_descendants'] ?? []) as $parent) {
-            if ($className === $parent || is_subclass_of($className, $parent)) {
-                return false;
-            }
-        }
-
-        return true;
+        return array_all((array) ($schema['excluded_models_and_descendants'] ?? []), fn($parent) => $className !== $parent && !is_subclass_of($className, $parent));
     }
 
     public function HasValidFieldName(): bool

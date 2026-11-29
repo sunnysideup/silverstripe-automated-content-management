@@ -435,7 +435,7 @@ class RecordProcess extends DataObject
         $instruction = $this->Instruction();
         $field = $instruction->FieldForRelatedList ?: 'Title';
         $list = $this->myRelationList($limit);
-        $array = $list && $list->exists() ? $list->map('ID', $field)->toArray() : [0 => 'No related items found'];
+        $array = $list instanceof DataList && $list->exists() ? $list->map('ID', $field)->toArray() : [0 => 'No related items found'];
 
         return $array;
     }

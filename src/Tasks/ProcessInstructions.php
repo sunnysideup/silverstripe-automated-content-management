@@ -491,7 +491,3 @@ class ProcessInstructions extends BuildTask
         ];
     }
 }
-    {
-        return [new InputOption('instruction', null, InputOption::VALUE_NONE, 'do something specific'), new InputOption('recordprocess', null, InputOption::VALUE_NONE, 'do something specific')];
-    }
-}
