@@ -6,6 +6,8 @@ namespace Sunnysideup\AutomatedContentManagement\Model;
 
 use Override;
 use SilverStripe\Control\Director;
+use SilverStripe\Core\Config\Config;
+use SilverStripe\Core\Convert;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Forms\CheckboxField;
 use SilverStripe\Forms\DropdownField;
@@ -26,12 +28,22 @@ use SilverStripe\Forms\ToggleCompositeField;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\UnsavedRelationList;
+use SilverStripe\Versioned\ChangeSet;
+use SilverStripe\Versioned\ChangeSetItem;
+use SilverStripe\SiteConfig\SiteConfig;
+use SilverStripe\UserForms\Model\EditableFormField;
+use SilverStripe\Security\Group;
+use SilverStripe\Security\LoginAttempt;
 use SilverStripe\Security\Member;
+use SilverStripe\Security\MemberPassword;
 use SilverStripe\Security\Permission;
+use SilverStripe\Security\PermissionRole;
+use SilverStripe\Security\PermissionRoleCode;
+use SilverStripe\Security\RememberLoginHash;
 use SilverStripe\Security\Security;
 use Sunnysideup\AddCastedVariables\AddCastedVariablesHelper;
+use Sunnysideup\AiLlmConnector\Api\ConnectorBaseClass;
 use Sunnysideup\AutomatedContentManagement\Admin\AdminInstructions;
-use Sunnysideup\AutomatedContentManagement\Api\ConnectorBaseClass;
 use Sunnysideup\AutomatedContentManagement\Api\DataObjectUpdateCMSFieldsHelper;
 use Sunnysideup\AutomatedContentManagement\Api\InstructionsForInstructions;
 use Sunnysideup\AutomatedContentManagement\Api\ProcessOneRecord;
@@ -43,14 +55,13 @@ use Sunnysideup\Selections\Model\Selection;
 
 class Instruction extends DataObject
 {
+    use MakeFieldsRoadOnly;
 
     public const ALL_RECORDS = -2;
 
     public const MANUALLY_ADDED = -1;
 
     public const NO_RECORDS = 0;
-
-    use MakeFieldsRoadOnly;
 
     private static string $record_process_stuck_time = '-15 minutes';
 
@@ -83,9 +94,25 @@ class Instruction extends DataObject
             'Time',
             'Currency',
         ],
+        // These replace (not add to) the defaults of ClassAndFieldInfo, so the sensitive models are repeated here.
+        // An LLM editor must never be able to point an instruction at users, groups, permissions or site settings.
         'excluded_models' => [
             Instruction::class,
             RecordProcess::class,
+            ChangeSet::class,
+            ChangeSetItem::class,
+            LoginAttempt::class,
+            RememberLoginHash::class,
+            MemberPassword::class,
+            Permission::class,
+            SiteConfig::class,
+        ],
+        'excluded_models_and_descendants' => [
+            EditableFormField::class,
+            Member::class,
+            Group::class,
+            PermissionRole::class,
+            PermissionRoleCode::class,
         ],
         'grouped' => true,
         'minimum_class_count' => 5,
@@ -99,9 +126,9 @@ class Instruction extends DataObject
         'ClassNameToChange' => 'Varchar(255)',
         'FieldToChange' => 'Varchar(255)',
         'Title' => 'Varchar(255)',
-        'FindRelatedRecordThroughFieldMatching' => 'Boolean',
         'FindErrorsOnly' => 'Boolean',
         'Description' => 'Text',
+        'RecheckAfterDays' => 'Int',
         'FilterForExactType' => 'Boolean',
         'FieldForRelatedList' => 'Varchar(255)',
         'AlwaysAddedInstruction' => 'Text',
@@ -177,6 +204,7 @@ class Instruction extends DataObject
         'NumberOfTargetRecords' => 'Number of Target Records',
         'NumberOfRecords' => 'Number of records (to be) processed',
         'Temperature' => 'Temperature (creativity of the LLM)',
+        'RecheckAfterDays' => 'Recheck answers after (days)',
         'RecordIdsToAddToSelection' => 'Record IDs to add to selection',
         'FinalIdsToAddToSelection' => 'Final IDs to add to selection',
     ];
@@ -242,297 +270,321 @@ class Instruction extends DataObject
             return FieldList::create(
                 $this->getSelectClassNameField()
             );
-        } elseif (!$this->HasValidFieldName()) {
+        }
+        if (!$this->HasValidFieldName()) {
             return FieldList::create(
                 $this->getSelectClassNameField(),
                 $this->getSelectFieldNameField(),
             );
-        } else {
-            $fields = parent::getCMSFields();
-
-            $fields->insertBefore(
-                'RecordsToProcess',
-                Tab::create(
-                    'TargetRecords',
-                )
+        }
+        $fields = parent::getCMSFields();
+        $fields->insertBefore(
+            'RecordsToProcess',
+            Tab::create(
+                'TargetRecords',
+            )
+        );
+        $fields->dataFieldByName('ReadyToProcess')
+            ->setDescription(
+                'This will allow the system to start the process of getting data from the large lange model (like ChatGPT). <br />' .
+                    'Please note that the process may not start immediately as it runs in the background. <br />' .
+                    'Please enter all the required fields (*) first before you can check this box.<br />'
             );
-
-
-            $fields->dataFieldByName('ReadyToProcess')
-                ->setDescription(
-                    'This will allow the system to start the process of getting data from the large lange model (like ChatGPT). <br />' .
-                        'Please note that the process may not start immediately as it runs in the background. <br />' .
-                        'Please enter all the required fields (*) first before you can check this box.<br />'
-                );
-            $fields->dataFieldByName('RunTest')
-                ->setDescription(
-                    'Checking this option will allow you to run the results for just one randomly selected record. <br />
+        $fields->dataFieldByName('RunTest')
+            ->setDescription(
+                'Checking this option will allow you to run the results for just one randomly selected record. <br />
                     The suggested changes will not be applied until you manually approve them. <br />
                     You will need to enter all the required fields first before you can check this box.<br />
                     After you check the box, click save and then check the results in the Process Log. <br />
                     <strong>Please do this with care as processing a large number of records will cost time and money.</strong>
                     <br />
                     '
-                );
-            if ($this->getFieldToChangeIsRelationField() && $this->HasRelatedListInstructions()) {
-                $fields->addFieldToTab(
-                    'Root.Main',
-                    DropdownField::create(
-                        'FieldForRelatedList',
-                        'Field to use to find related record',
-                        $this->getListOfValidFieldsForRelation(false)
-                    )
-                        ->setDescription(
-                            'When you include the related list ($RelatedList) in the instructions above
+            );
+        if ($this->getFieldToChangeIsRelationField() && $this->HasRelatedListInstructions()) {
+            $fields->addFieldToTab(
+                'Root.Main',
+                DropdownField::create(
+                    'FieldForRelatedList',
+                    'Field to use to find related record',
+                    $this->getListOfValidFieldsForRelation(false)
+                )
+                    ->setDescription(
+                        'When you include the related list ($RelatedList) in the instructions above
                             you can select here what field will be provided to the LLM.'
-                        ),
-                    'AlwaysAddedInstruction',
+                    ),
+                'AlwaysAddedInstruction',
+            );
+        } else {
+            $fields->removeByName('FieldForRelatedList');
+        }
+        $grids = [
+            'Test Only' => $this->TestRecords(),
+            'Queued' => $this->ReadyForProcessingRecords(),
+            'Processing' => $this->InProcessRecords(),
+            'To be reviewed' => $this->ReviewableRecords(),
+            'Accepted' => $this->AcceptedRecords(),
+            'Rejected' => $this->RejectedRecords(),
+            'Target Records Updated' => $this->UpdatedOriginalsRecords(),
+            'Skipped' => $this->SkippedRecords(),
+        ];
+        foreach ($grids as $name => $list) {
+            $count = $list->count();
+            if ($count === 0) {
+                $field = LiteralField::create(
+                    'No' . str_replace(' ', '', $name) . 'Records',
+                    '<p class="message info">There are currently no records in this category.</p>'
                 );
             } else {
-                $fields->removeByName('FieldForRelatedList');
+                $field = GridField::create('RecordsToProcess' . $name, $name, $list, GridFieldConfig_RecordEditor::create()
+                    ->removeComponentsByType(GridFieldAddNewButton::class)
+                    ->removeComponentsByType(GridFieldDeleteAction::class)
+                    ->removeComponentsByType(GridFieldEditButton::class));
             }
 
-            $grids = [
-                'Test Only' => $this->TestRecords(),
-                'Queued' => $this->ReadyForProcessingRecords(),
-                'Processing' => $this->InProcessRecords(),
-                'To be reviewed' => $this->ReviewableRecords(),
-                'Accepted' => $this->AcceptedRecords(),
-                'Rejected' => $this->RejectedRecords(),
-                'Target Records Updated' => $this->UpdatedOriginalsRecords(),
-                'Skipped' => $this->SkippedRecords(),
+            $fields->addFieldToTab(
+                'Root.ProcessLogByStatus.' . $name,
+                $field
+            );
+            $count = ' (' . $count . ')';
+            $fields->fieldByName('Root.ProcessLogByStatus.' . $name)->setTitle($name . $count);
+        }
+        $recordsToProcessTab = $fields->fieldByName('Root.RecordsToProcess');
+        if ($recordsToProcessTab) {
+            // $recordsToProcessTab->setTitle('Process Details');
+        }
+        $fields->addFieldsToTab(
+            'Root.RecordsToProcess',
+            [
+                $fields->dataFieldByName('AcceptAnswersImmediately')
+                    ->setDescription(
+                        'Immediately accept answers from the LLM (AI) without review. Use with care!'
+                    ),
+                $fields->dataFieldByName('RecheckAfterDays')
+                    ->setDescription(
+                        'Leave empty or 0 to never recheck. Otherwise, this many days after a record has been processed
+                            (and its original record updated), the LLM is asked again, using the then current value as the starting point.
+                            Rechecks ignore the record selection (so records that no longer match it are still rechecked)
+                            and update the original record automatically.
+                            The exception: if someone has changed the value by hand since the last run,
+                            the new answer is held back for review.'
+                    ),
+                $fields->dataFieldByName('AcceptAll')
+                    ->setDescription(
+                        'This will allow you to accept all the changes for all the records in the list.
+                            It will run automatically in batches of 100 records at a time.'
+                    ),
+                $fields->dataFieldByName('RejectAll')
+                    ->setDescription(
+                        'This will allow you to reject all the changes for all the records in the list.
+                            It will run automatically in batches of 100 records at a time.'
+                    ),
+            ],
+            'RecordsToProcess'
+        );
+        $fields->dataFieldByName('RecordsToProcess')
+            ->setDescription(
+                'This is a list of all the records that are to be processed. <br />' .
+                    'You can click on the record to see the details and make changes.'
+            )
+            ->getConfig()->removeComponentsByType(GridFieldAddNewButton::class)
+            ->removeComponentsByType(GridFieldDeleteAction::class)
+            ->removeComponentsByType(GridFieldAddExistingAutocompleter::class);
+        Injector::inst()->get(AddCastedVariablesHelper::class)->AddCastingFields(
+            $this,
+            $fields,
+        );
+        $fields->replaceField(
+            'ClassNameToChange',
+            $this->getSelectClassNameField()
+        );
+        $fields->replaceField(
+            'FieldToChange',
+            $this->getSelectFieldNameField()
+        );
+        $baseOnField = $fields->dataFieldByName('BasedOnID');
+        if ($baseOnField) {
+            $options = [
+                0 => '--- Please Select ---',
             ];
-            foreach ($grids as $name => $list) {
-                $count = $list->count();
-                if ($count === 0) {
-                    $field = LiteralField::create(
-                        'No' . str_replace(' ', '', $name) . 'Records',
-                        '<p class="message info">There are currently no records in this category.</p>'
-                    );
-                } else {
-                    $field = GridField::create('RecordsToProcess' . $name, $name, $list, GridFieldConfig_RecordEditor::create()
-                        ->removeComponentsByType(GridFieldAddNewButton::class)
-                        ->removeComponentsByType(GridFieldDeleteAction::class)
-                        ->removeComponentsByType(GridFieldEditButton::class));
-                }
-
-                $fields->addFieldToTab(
-                    'Root.ProcessLogByStatus.' . $name,
-                    $field
-
+            $options +=  Instruction::get()
+                ->filter([
+                    'FieldToChange' => $this->FieldToChange,
+                    'ClassNameToChange' => $this->ClassNameToChange,
+                    'FindErrorsOnly' => $this->FindErrorsOnly,
+                ])
+                ->exclude(['ID' => $this->ID])
+                ->map('ID', 'Title')
+                ->toArray();
+            if ($options !== []) {
+                $fields->insertBefore(
+                    'Description',
+                    DropdownField::create('BasedOnID', 'Base on another instruction (optional)')
+                        ->setSource($options)
+                        ->setDescription(
+                            'You can base your instruction on another instruction that you have already created. <br />' .
+                                'This will overwrite the instructions (including the "always added" instruction) as shown below. <br />' .
+                                'If you need to make further modifications then remove the value selected here again.'
+                        )
                 );
-                $count = ' (' . $count . ')';
-                $fields->fieldByName('Root.ProcessLogByStatus.' . $name)->setTitle($name . $count);
+            } else {
+                $fields->removeByName('BasedOnID');
             }
-
-            $recordsToProcessTab = $fields->fieldByName('Root.RecordsToProcess');
-            if ($recordsToProcessTab) {
-                // $recordsToProcessTab->setTitle('Process Details');
+        }
+        $fields->addFieldsToTab(
+            'Root.FullDetails',
+            [
+                $fields->dataFieldByName('ByID')
+                    ->setTitle(
+                        'User who created this instruction',
+                    ),
+                $fields->dataFieldByName('RecordIdsToAddToSelection')->setReadonly(true),
+                $fields->dataFieldByName('FinalIdsToAddToSelection')->setReadonly(true),
+            ]
+        );
+        $fields->addFieldsToTab(
+            'Root.RunNow',
+            [
+                HTMLReadonlyField::create(
+                    'RunLinkNice',
+                    'Run Now',
+                    '<a href="' . $this->getRunLink() . '" target="_blank">Run any LLM Processing now - please use with care </a>'
+                ),
+            ]
+        );
+        if (! $this->StartedProcess) {
+            $exampleRecord = $this->getRecordExample();
+            if ($exampleRecord) {
+                $instructionsCreator = Injector::inst()->create(
+                    InstructionsForInstructions::class,
+                    $exampleRecord,
+                );
+                $fields->addFieldsToTab(
+                    'Root.Main',
+                    [
+                        HTMLEditorField_Readonly::create(
+                            'InstructionsForInstructions',
+                            'Example Instructions',
+                            $instructionsCreator->getExampleInstruction($this)
+                        ),
+                        ToggleCompositeField::create(
+                            'InstructionDetailsHolder',
+                            'Variables Available for Instructions',
+                            [
+                                LiteralField::create(
+                                    'InstructionDetails',
+                                    $instructionsCreator->getInstructionVarList($this)
+                                ),
+                            ]
+                        )->setHeadingLevel(4)
+                    ],
+                    'AlwaysAddedInstruction',
+                );
             }
-
+        }
+        $addLink = DataObjectUpdateCMSFieldsHelper::my_link_builder(
+            'createselection',
+            $this->ClassNameToChange,
+        );
+        if (!$this->SelectionID || $this->SelectionID < 1) {
             $fields->addFieldsToTab(
-                'Root.RecordsToProcess',
+                'Root.TargetRecords',
                 [
-                    $fields->dataFieldByName('AcceptAnswersImmediately')
-                        ->setDescription(
-                            'Immediately accept answers from the LLM (AI) without review. Use with care!'
-                        ),
-                    $fields->dataFieldByName('AcceptAll')
-                        ->setDescription(
-                            'This will allow you to accept all the changes for all the records in the list.
-                            It will run automatically in batches of 100 records at a time.'
-                        ),
-                    $fields->dataFieldByName('RejectAll')
-                        ->setDescription(
-                            'This will allow you to reject all the changes for all the records in the list.
-                            It will run automatically in batches of 100 records at a time.'
-                        ),
-                ],
-                'RecordsToProcess'
-
+                    CheckboxField::create(
+                        'FilterForExactType',
+                        'Filter for exact record type',
+                    )
+                ]
             );
-            $fields->dataFieldByName('RecordsToProcess')
-                ->setDescription(
-                    'This is a list of all the records that are to be processed. <br />' .
-                        'You can click on the record to see the details and make changes.'
-                )
-                ->getConfig()->removeComponentsByType(GridFieldAddNewButton::class)
-                ->removeComponentsByType(GridFieldDeleteAction::class)
-                ->removeComponentsByType(GridFieldAddExistingAutocompleter::class);
-
-            Injector::inst()->get(AddCastedVariablesHelper::class)->AddCastingFields(
-                $this,
-                $fields,
-            );
-
-            $fields->replaceField(
-                'ClassNameToChange',
-                $this->getSelectClassNameField()
-            );
-            $fields->replaceField(
-                'FieldToChange',
-                $this->getSelectFieldNameField()
-            );
-
-            $baseOnField = $fields->dataFieldByName('BasedOnID');
-            if ($baseOnField) {
-                $options = [
-                    0 => '--- Please Select ---',
-                ];
-                $options +=  Instruction::get()
-                    ->filter([
-                        'FieldToChange' => $this->FieldToChange,
-                        'ClassNameToChange' => $this->ClassNameToChange,
-                        'FindErrorsOnly' => $this->FindErrorsOnly,
-                    ])
-                    ->exclude(['ID' => $this->ID])
-                    ->map('ID', 'Title')
-                    ->toArray();
-                if ($options !== []) {
-                    $fields->insertBefore(
-                        'Description',
-                        DropdownField::create('BasedOnID', 'Base on another instruction (optional)')
-                            ->setSource($options)
-                            ->setDescription(
-                                'You can base your instruction on another instruction that you have already created. <br />' .
-                                    'This will overwrite the instructions (including the "always added" instruction) as shown below. <br />' .
-                                    'If you need to make further modifications then remove the value selected here again.'
-                            )
-                    );
-                } else {
-                    $fields->removeByName('BasedOnID');
-                }
-            }
-
+        }
+        $selectionDescription = 'Chooses <strong>which records</strong> this instruction works on. '
+            . 'Leave on "All records" to process every record of this type. '
+            . 'You can <a href="' . $addLink . '">create a new selection</a> or choose an existing one for your selected record type.';
+        if ($this->SelectionID > 0 && $this->Selection()->exists()) {
+            $selectionDescription .= '<br />The selection is defined (filters, sorting) in '
+                . '<a href="' . $this->Selection()->CMSEditLink() . '" target="_blank">'
+                . 'the selection "' . Convert::raw2xml($this->Selection()->Title) . '"</a>.';
+        }
+        $selectionDescription .= '<br />Note: records that were processed before are not picked up again by a selection that no longer matches them'
+            . ($this->getRechecksAreEnabled() ? ', but they will still be rechecked (see the recheck setting).' : '.');
+        $dropdownField = DropdownField::create(
+            'SelectionID',
+            'Selection (which records to process)',
+            $this->getListForSelections()
+        )->setDescription($selectionDescription);
+        $fields->addFieldsToTab(
+            'Root.TargetRecords',
+            [
+                $dropdownField,
+            ],
+        );
+        $fields->fieldByName('Root.TargetRecords')?->setTitle('Which records? (Selection)');
+        $fields->addFieldToTab(
+            'Root.Main',
+            LiteralField::create('SelectionSummary', $this->getSelectionSummaryHTML()),
+            $fields->dataFieldByName('Description') ? 'Description' : null
+        );
+        $fields->addFieldsToTab(
+            'Root.TargetRecords',
+            [
+                GridField::create(
+                    'TargetRecordSelection',
+                    'Records to be processed by this instruction',
+                    $this->getRecordList(),
+                    GridFieldConfig_RecordViewer::create()
+                ),
+            ],
+        );
+        $basedOnForOthers = $this->getBasedOnForOthers();
+        if ($basedOnForOthers->exists()) {
             $fields->addFieldsToTab(
                 'Root.FullDetails',
                 [
-                    $fields->dataFieldByName('ByID')
-                        ->setTitle(
-                            'User who created this instruction',
-                        ),
-                    $fields->dataFieldByName('RecordIdsToAddToSelection')->setReadonly(true),
-                    $fields->dataFieldByName('FinalIdsToAddToSelection')->setReadonly(true),
-                ]
-            );
-            $fields->addFieldsToTab(
-                'Root.RunNow',
-                [
-                    HTMLReadonlyField::create(
-                        'RunLinkNice',
-                        'Run Now',
-                        '<a href="' . $this->getRunLink() . '" target="_blank">Run any LLM Processing now - please use with care </a>'
-                    ),
-                ]
-            );
-
-            if (! $this->StartedProcess) {
-                $exampleRecord = $this->getRecordExample();
-                if ($exampleRecord) {
-                    $instructionsCreator = Injector::inst()->create(
-                        InstructionsForInstructions::class,
-                        $exampleRecord,
-                    );
-                    $fields->addFieldsToTab(
-                        'Root.Main',
-                        [
-                            HTMLEditorField_Readonly::create(
-                                'InstructionsForInstructions',
-                                'Example Instructions',
-                                $instructionsCreator->getExampleInstruction($this)
-                            ),
-                            ToggleCompositeField::create(
-                                'InstructionDetailsHolder',
-                                'Variables Available for Instructions',
-                                [
-                                    LiteralField::create(
-                                        'InstructionDetails',
-                                        $instructionsCreator->getInstructionVarList($this)
-                                    ),
-                                ]
-                            )->setHeadingLevel(4)
-                        ],
-                        'AlwaysAddedInstruction',
-                    );
-                }
-            }
-
-            $addLink = DataObjectUpdateCMSFieldsHelper::my_link_builder(
-                'createselection',
-                $this->ClassNameToChange,
-            );
-            if (!$this->SelectionID || $this->SelectionID < 1) {
-                $fields->addFieldsToTab(
-                    'Root.TargetRecords',
-                    [
-                        CheckboxField::create(
-                            'FilterForExactType',
-                            'Filter for exact record type',
-                        )
-                    ]
-                );
-            }
-
-            $dropdownField = DropdownField::create(
-                'SelectionID',
-                'Selection for this record type (optional)',
-                $this->getListForSelections()
-            )
-                ->setDescription(
-                    'You can <a href="' . $addLink . '">create a new selection</a>  or chose an existing one for your selected record type.'
-                );
-            $fields->addFieldsToTab(
-                'Root.TargetRecords',
-                [
-                    $dropdownField,
-                ],
-            );
-            $fields->addFieldsToTab(
-                'Root.TargetRecords',
-                [
                     GridField::create(
-                        'TargetRecordSelection',
-                        'Records to be processed by this instruction',
-                        $this->getRecordList(),
+                        'BasedOnForOthers',
+                        'Other instructions based on this instruction',
+                        $basedOnForOthers,
                         GridFieldConfig_RecordViewer::create()
                     ),
-                ],
+                ]
             );
-            $basedOnForOthers = $this->getBasedOnForOthers();
-            if ($basedOnForOthers->exists()) {
-                $fields->addFieldsToTab(
-                    'Root.FullDetails',
-                    [
-                        GridField::create(
-                            'BasedOnForOthers',
-                            'Other instructions based on this instruction',
-                            $basedOnForOthers,
-                            GridFieldConfig_RecordViewer::create()
-                        ),
-                    ]
-                );
-                $basedOnField = $fields->dataFieldByName('BasedOnID');
-                if ($basedOnField) {
-                    $basedOnField->setDescription(
-                        $basedOnField->getDescription() . '<br />' .
-                            'This instruction is used for ' . $basedOnForOthers->count() . ' other instructions.
+            $basedOnField = $fields->dataFieldByName('BasedOnID');
+            if ($basedOnField) {
+                $basedOnField->setDescription(
+                    $basedOnField->getDescription() . '<br />' .
+                        'This instruction is used for ' . $basedOnForOthers->count() . ' other instructions.
                         See the "Full Details" tab for more details.'
-                    );
-                }
+                );
             }
-
-            $fields->dataFieldByName('Temperature')
-                ?->setDescription(
-                    '
+        }
+        $fields->dataFieldByName('Temperature')
+            ?->setDescription(
+                '
                         <span style="color: red;">OPTIONAL - USE WITH CARE!</span><br />
                         LLM creativity: 0.00 = very factual, 1.00 = very creative. <br />' .
-                        'Values like 0.2 or 0.3 are often a good compromise between fact and creativity. <br />' .
-                        'Higher values may lead to more "creative" answers but also to more mistakes.'
-                )
-                ->setRightTitle('Between 0.00 and 1.00');
-            $this->makeFieldsReadonly($fields);
-            return $fields;
+                    'Values like 0.2 or 0.3 are often a good compromise between fact and creativity. <br />' .
+                    'Higher values may lead to more "creative" answers but also to more mistakes.'
+            )
+            ->setRightTitle('Between 0.00 and 1.00');
+        $this->makeFieldsReadonly($fields);
+        return $fields;
+    }
+
+    /**
+     * Short summary for the Main tab, so people can see (and find) which records are targeted.
+     */
+    protected function getSelectionSummaryHTML(): string
+    {
+        $count = $this->getNumberOfTargetRecords();
+        if ($this->SelectionID > 0 && $this->Selection()->exists()) {
+            $what = 'the selection <strong>' . Convert::raw2xml($this->Selection()->Title) . '</strong>';
+        } elseif ((int) $this->SelectionID === self::MANUALLY_ADDED) {
+            $what = 'manually added records only';
+        } else {
+            $what = '<strong>all records</strong> of this type';
         }
+
+        return '<p class="message notice">Records targeted: <strong>' . $count . '</strong> (' . $what . '). '
+            . 'To change this, go to the <strong>"Which records? (Selection)"</strong> tab.</p>';
     }
 
     public function HasRelatedListInstructions(): bool
@@ -549,6 +601,31 @@ class Instruction extends DataObject
             ]);
     }
 
+
+    /**
+     * These make the (cron) task write the answers of the LLM into the live records without anyone reviewing them.
+     */
+    private const array ADMIN_ONLY_FIELDS = ['AcceptAnswersImmediately', 'AcceptAll', 'RecheckAfterDays'];
+
+    /**
+     * A logged-in user who is not an admin can not switch on automatic acceptance (turning it off is fine).
+     * The cron task has no logged-in user so is not affected.
+     */
+    protected function stopNonAdminsFromAutoAccepting(): void
+    {
+        $member = Security::getCurrentUser();
+        if (! $member || Permission::checkMember($member, 'ADMIN')) {
+            return;
+        }
+
+        $changed = $this->getChangedFields();
+        foreach (self::ADMIN_ONLY_FIELDS as $field) {
+            if (isset($changed[$field]) && (int) $this->{$field} > 0) {
+                $before = $changed[$field]['before'] ?? 0;
+                $this->{$field} = $before ?: 0;
+            }
+        }
+    }
 
     protected function makeFieldsReadonlyInner(string $fieldName): bool
     {
@@ -570,6 +647,11 @@ class Instruction extends DataObject
                 default:
                     break;
             }
+        }
+
+        // only an admin can switch on anything that publishes LLM answers without a review.
+        if (in_array($fieldName, self::ADMIN_ONLY_FIELDS, true) && ! Permission::check('ADMIN')) {
+            return true;
         }
 
         // always readonly
@@ -620,8 +702,30 @@ class Instruction extends DataObject
 
     public function HasValidClassName(): bool
     {
-        $className = $this->ClassNameToChange;
-        return $className && class_exists($className);
+        return self::class_name_is_allowed((string) $this->ClassNameToChange);
+    }
+
+    /**
+     * Is this class name one that an instruction may change?
+     * The class name often comes from the URL so it has to be a DataObject that is not excluded.
+     */
+    public static function class_name_is_allowed(string $className): bool
+    {
+        if ('' === $className || ! class_exists($className) || ! is_subclass_of($className, DataObject::class)) {
+            return false;
+        }
+
+        $schema = (array) Config::inst()->get(self::class, 'class_and_field_inclusion_exclusion_schema');
+        if (in_array($className, (array) ($schema['excluded_models'] ?? []), true)) {
+            return false;
+        }
+        foreach ((array) ($schema['excluded_models_and_descendants'] ?? []) as $parent) {
+            if ($className === $parent || is_subclass_of($className, $parent)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function HasValidFieldName(): bool
@@ -687,7 +791,7 @@ class Instruction extends DataObject
 
     public function getIsReadyForProcessing(): bool
     {
-        if ($this->Completed && $this->RecordsMatchProcessedRecords()) {
+        if ($this->Completed && $this->RecordsMatchProcessedRecords() && ! $this->getRechecksAreEnabled()) {
             return false;
         }
 
@@ -758,7 +862,8 @@ class Instruction extends DataObject
 
     public function getProcessedRecords(): int
     {
-        return $this->RecordsToProcess()->filter(['Completed' => true, 'IsTest' => false])->count();
+        // rechecks are repeat runs for records that were already counted
+        return $this->RecordsToProcess()->filter(['Completed' => true, 'IsTest' => false, 'RecheckOfID' => 0])->count();
     }
 
     public function getPercentageCompleted(): float
@@ -867,6 +972,7 @@ class Instruction extends DataObject
     protected function onBeforeWrite()
     {
         parent::onBeforeWrite();
+        $this->stopNonAdminsFromAutoAccepting();
         if ($this->HasRelatedListInstructions() && ! $this->FieldForRelatedList) {
             $options = $this->getListOfValidFieldsForRelation(false);
             $this->FieldForRelatedList = isset($options['Title']) ? 'Title' : (isset($options['Name']) ? 'Name' : array_key_first($options) ?? '');
@@ -943,11 +1049,19 @@ class Instruction extends DataObject
     {
         if ($this->ReadyToProcess) {
             // if the number of records has been reduced, then we need to remove the obsolete records to process.
+            // rechecks are deliberately outside the selection, so they are never obsolete.
+            // when rechecking is on, completed logs are history that we need to keep.
+            $obsoleteFilter = [
+                'IsTest' => false,
+                'RecheckOfID' => 0,
+                'RecordID:Not' => $this->getRecordList()->columnUnique('ID') + [-1 => 1],
+            ];
+            if ($this->getRechecksAreEnabled()) {
+                $obsoleteFilter['Completed'] = false;
+            }
+
             $this->RecordsToProcess()
-                ->filter([
-                    'IsTest' => false,
-                    'RecordID:Not' => $this->getRecordList()->columnUnique('ID') + [-1 => 1],
-                ])
+                ->filter($obsoleteFilter)
                 ->removeAll();
         }
 
@@ -955,6 +1069,7 @@ class Instruction extends DataObject
         $processRecordsNotStarted = $this->RecordsToProcess()
             ->filter([
                 'Started' => false,
+                'RecheckOfID' => 0,
                 'RecordID:Not' => $list,
             ]);
         foreach ($processRecordsNotStarted as $item) {
@@ -1018,7 +1133,7 @@ class Instruction extends DataObject
         return $this->TestRecords()->count();
     }
 
-    public function  TestRecords(): DataList|UnsavedRelationList
+    public function TestRecords(): DataList|UnsavedRelationList
     {
         return $this->RecordsToProcess()
             ->filter([
@@ -1159,6 +1274,85 @@ class Instruction extends DataObject
             ]);
     }
 
+    public function getRechecksAreEnabled(): bool
+    {
+        return (int) $this->RecheckAfterDays > 0;
+    }
+
+    /**
+     * Finished process logs that are older than RecheckAfterDays and have not been rechecked yet.
+     * Deliberately NOT limited to the selection: a selection like "records without a value"
+     * would never contain records that have been filled in by a previous run.
+     */
+    public function RecordsDueForRecheck(): DataList|UnsavedRelationList
+    {
+        $none = $this->RecordsToProcess()->filter(['ID' => -1]);
+        if (! $this->getRechecksAreEnabled()) {
+            return $none;
+        }
+
+        $cutoff = date('Y-m-d H:i:s', strtotime('-' . (int) $this->RecheckAfterDays . ' days'));
+        $list = $this->RecordsToProcess()
+            ->filter([
+                'IsTest' => false,
+                'Skip' => false,
+                'Rejected' => false,
+                'Completed' => true,
+                'LastEdited:LessThan' => $cutoff,
+            ]);
+        if (! $this->FindErrorsOnly) {
+            // only logs that have actually been applied to the record
+            $list = $list->filter(['OriginalUpdated' => true]);
+        }
+
+        // only the latest run for a record counts
+        $alreadyRechecked = $this->RecordsToProcess()
+            ->filter(['RecheckOfID:GreaterThan' => 0])
+            ->columnUnique('RecheckOfID');
+        if ($alreadyRechecked !== []) {
+            $list = $list->exclude(['ID' => $alreadyRechecked]);
+        }
+
+        return $list->sort('LastEdited ASC');
+    }
+
+    /**
+     * Queue new process logs (a new "generation") for records that are due for a recheck.
+     * The previous logs are kept as history.
+     *
+     * @return int number of rechecks queued
+     */
+    public function AddRecheckRecordProcesses(?int $limit = null): int
+    {
+        if (! $this->HasValidClassName() || ! $this->getRechecksAreEnabled()) {
+            return 0;
+        }
+
+        $limit = $limit ?: (int) $this->NumberOfRecordsToProcessPerBatch ?: 25;
+        $count = 0;
+        foreach ($this->RecordsDueForRecheck()->limit($limit * 4) as $previous) {
+            if ($count >= $limit) {
+                break;
+            }
+
+            // the record may have been deleted in the meantime
+            if (! $previous->getRecord(false)) {
+                continue;
+            }
+
+            RecordProcess::create([
+                'InstructionID' => $this->ID,
+                'RecordID' => $previous->RecordID,
+                'IsTest' => false,
+                'RecheckOfID' => $previous->ID,
+                'AutoAccept' => ! $this->FindErrorsOnly,
+            ])->write();
+            $count++;
+        }
+
+        return $count;
+    }
+
     public function AddRecordsToInstruction(int|array|null $recordIds = null): void
     {
         if (is_array($recordIds)) {
@@ -1247,33 +1441,31 @@ class Instruction extends DataObject
     protected function getSelectClassNameField(): OptionsetGroupedField|ReadonlyField
     {
         if ($this->HasValidClassName()) {
-            $field = ReadonlyField::create(
+            return ReadonlyField::create(
                 'ClassNameToChangeNice',
                 $this->fieldLabel('ClassNameToChange'),
                 $this->getClassNameToChangeNice()
             );
-        } else {
-            $field = OptionsetGroupedField::create(
-                'ClassNameToChange',
-                $this->fieldLabel('ClassNameToChange'),
-                Injector::inst()->get(ClassAndFieldInfo::class)->getListOfClasses(
-                    array_replace(
-                        $this->Config()->get('class_and_field_inclusion_exclusion_schema'),
-                        [
-                            'grouped' => true
-                        ]
-                    ),
-                )
-            )->setDescription(
-                '
+        }
+
+        return OptionsetGroupedField::create(
+            'ClassNameToChange',
+            $this->fieldLabel('ClassNameToChange'),
+            Injector::inst()->get(ClassAndFieldInfo::class)->getListOfClasses(
+                array_replace(
+                    $this->Config()->get('class_and_field_inclusion_exclusion_schema'),
+                    [
+                        'grouped' => true
+                    ]
+                ),
+            )
+        )->setDescription(
+            '
                     Please select the record type you want to change.
                     This will be used to create a list of records to process.
                     Once selected, please save the record to continue.
                 '
-            );
-        }
-
-        return $field;
+        );
     }
 
 
@@ -1281,24 +1473,22 @@ class Instruction extends DataObject
     protected function getSelectFieldNameField(): OptionsetGroupedField|ReadonlyField
     {
         if ($this->HasValidFieldName()) {
-            $field = ReadonlyField::create(
+            return ReadonlyField::create(
                 'FieldToChangeNice',
                 $this->fieldLabel('FieldToChange'),
                 $this->getFieldToChangeNice()
             );
-        } else {
-            $field = OptionsetGroupedField::create(
-                'FieldToChange',
-                $this->fieldLabel('FieldToChange'),
-                $this->getListOfValidFields()
-            )->setDescription(
-                '
-                    Please select the field you would like to change.
-                '
-            );
         }
 
-        return $field;
+        return OptionsetGroupedField::create(
+            'FieldToChange',
+            $this->fieldLabel('FieldToChange'),
+            $this->getListOfValidFields()
+        )->setDescription(
+            '
+                    Please select the field you would like to change.
+                '
+        );
     }
 
     /**
@@ -1314,22 +1504,22 @@ class Instruction extends DataObject
                 $list = $selection->getSelectionDataList();
             }
         }
-
         if ($this->HasFinalIdsToAddToSelection()) {
             $ids = explode(',', (string) $this->FinalIdsToAddToSelection);
             if ($list) {
                 $ids = array_filter(array_unique(array_merge($ids, $list->column('ID'))));
             }
-
             return $className::get()->filter(['ID' => $ids]);
-        } elseif ($list) {
+        }
+        if ($list) {
             return $list;
-        } elseif ($this->HasValidClassName()) {
+        }
+
+        if ($this->HasValidClassName()) {
             $list = $className::get();
             if ($this->FilterForExactType) {
                 $list = $list->filter(['ClassName' => $className]);
             }
-
             return $list;
         }
 
@@ -1439,10 +1629,16 @@ class Instruction extends DataObject
     protected function getListForSelections(): array
     {
         $array = [];
-        $list = $this->getRecordList();
+        // count ALL records of this type, not the (selected) list
         $count = 0;
-        if ($list instanceof DataList) {
-            $count = $list->count();
+        $className = (string) $this->ClassNameToChange;
+        if ($this->HasValidClassName()) {
+            $all = $className::get();
+            if ($this->FilterForExactType) {
+                $all = $all->filter(['ClassName' => $className]);
+            }
+
+            $count = $all->count();
         }
 
         $array[self::ALL_RECORDS] = '-- All records (' . $count . ') --';
