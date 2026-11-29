@@ -174,3 +174,7 @@ Set "Recheck answers after (days)" on an instruction to have records processed a
   previous run wrote (somebody edited it by hand): that answer is left for review instead.
 - Run `dev/build` after upgrading (new fields: `Instruction.RecheckAfterDays`,
   `RecordProcess.RecheckOfID`, `RecordProcess.AutoAccept`).
+
+## Outstanding issues (Silverstripe 6 review)
+
+- composer.json (suggest): `khalsa-jio/silverstripe-ai-nexus` still only supports Silverstripe 5 (latest 0.1.3); not used by the code, so it stays in `suggest` - minor.
