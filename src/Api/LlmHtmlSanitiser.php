@@ -18,19 +18,19 @@ use SilverStripe\ORM\FieldType\DBHTMLText;
  */
 class LlmHtmlSanitiser
 {
-    private const ALLOWED_TAGS = [
+    private const array ALLOWED_TAGS = [
         'p', 'br', 'ul', 'ol', 'li', 'strong', 'b', 'em', 'i',
         'h2', 'h3', 'h4', 'h5', 'h6',
         'table', 'thead', 'tbody', 'tr', 'th', 'td',
         'a',
     ];
 
-    private const VOID_TAGS = ['br'];
+    private const array VOID_TAGS = ['br'];
 
     /**
      * tags that are removed including everything inside of them.
      */
-    private const DROP_WITH_CONTENT = [
+    private const array DROP_WITH_CONTENT = [
         'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'template', 'noscript',
         'svg', 'math', 'form', 'textarea', 'select', 'option', 'button', 'head', 'title', 'link', 'meta',
         'base', 'audio', 'video', 'canvas', 'xmp', 'plaintext', 'noembed', 'noframes',

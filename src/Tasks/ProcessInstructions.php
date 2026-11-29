@@ -3,6 +3,10 @@
 
 namespace Sunnysideup\AutomatedContentManagement\Tasks;
 
+use Symfony\Component\Console\Input\InputInterface;
+use SilverStripe\PolyExecution\PolyOutput;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputOption;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\BuildTask;
 use SilverStripe\ORM\DataList;
@@ -13,13 +17,13 @@ use Sunnysideup\AutomatedContentManagement\Model\RecordProcess;
 
 class ProcessInstructions extends BuildTask
 {
-    protected $title = 'Process LLM Instructions';
+    protected string $title = 'Process LLM Instructions';
 
-    protected $description = 'Processes LLM instructions for automated content management.';
+    protected static string $description = 'Processes LLM instructions for automated content management.';
 
     protected $enabled = true;
 
-    private static $segment = 'acm-process-instructions';
+    protected static string $commandName = 'acm-process-instructions';
 
     protected $processor;
 
@@ -64,25 +68,23 @@ class ProcessInstructions extends BuildTask
         return $this->resultsAsArray;
     }
 
-    public function run($request)
+    protected function execute(InputInterface $input, PolyOutput $output): int
     {
         DB::query('SET SESSION wait_timeout=1200;');
-        if ($request && $request->getVar('instruction')) {
-            $this->instruction = Instruction::get()->byID($request->getVar('instruction'));
+        if ($request && $input->getOption('instruction')) {
+            $this->instruction = Instruction::get()->byID($input->getOption('instruction'));
             if (! $this->instruction) {
                 $this->log('ERROR: Instruction not found', 'deleted');
                 return;
             }
         }
-
-        if ($request && $request->getVar('recordprocess')) {
-            $this->recordProcess = RecordProcess::get()->byID($request->getVar('recordprocess'));
+        if ($request && $input->getOption('recordprocess')) {
+            $this->recordProcess = RecordProcess::get()->byID($input->getOption('recordprocess'));
             if (! $this->recordProcess) {
                 $this->log('ERROR: Record Process not found', 'deleted');
                 return;
             }
         }
-
         $this->processor = Injector::inst()->get(ProcessOneRecord::class);
         $this->processor->setVerbose(true);
         $this->processor->setReturnResultsAsArray($this->returnResultsAsArray);
@@ -96,6 +98,7 @@ class ProcessInstructions extends BuildTask
         $this->cleanupRecordProcesses();
         $this->updateAllInstructions();
         $this->showLink();
+        return Command::SUCCESS;
     }
 
     protected function allInstructions()
@@ -473,5 +476,9 @@ class ProcessInstructions extends BuildTask
         } else {
             DB::alteration_message($message, $style);
         }
+    }
+    public function getOptions(): array
+    {
+        return [new InputOption('instruction', null, InputOption::VALUE_NONE, 'do something specific'), new InputOption('recordprocess', null, InputOption::VALUE_NONE, 'do something specific')];
     }
 }

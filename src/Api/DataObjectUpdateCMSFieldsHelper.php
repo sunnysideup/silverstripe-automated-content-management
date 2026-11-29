@@ -63,9 +63,7 @@ class DataObjectUpdateCMSFieldsHelper
 
         // Add your custom fields to the CMS fields here
         if ($owner->ID && $owner->exists() && $owner->canEdit()) {
-            if (!isset(self::$fields_completed[$owner->ClassName])) {
-                self::$fields_completed[$owner->ClassName] = [];
-            }
+            self::$fields_completed[$owner->ClassName] ??= [];
 
             $this->addLinksToInstructions($owner, $fields);
             $this->addGenericLinksToRecord($owner, $fields);

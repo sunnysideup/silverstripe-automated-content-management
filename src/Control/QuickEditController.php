@@ -102,7 +102,7 @@ class QuickEditController extends Controller
     protected function confirmDataChange(HTTPRequest $request): void
     {
         $action = strtolower((string) $request->param('Action'));
-        $exempt = array_map('strtolower', (array) $this->config()->get('actions_without_confirmation'));
+        $exempt = array_map(strtolower(...), (array) $this->config()->get('actions_without_confirmation'));
         if ('' === $action || in_array($action, $exempt, true)) {
             return;
         }
@@ -327,13 +327,12 @@ class QuickEditController extends Controller
                 }
 
                 die($v);
-            } else {
-                die('
+            }
+            die('
                     <h2>ERROR</h2>
                     <p>There is no instruction provided.</p>
                     <p>Please provide an instruction in the form.</p>
                 ');
-            }
         }
 
         return $this->httpError(500, 'Could not create new instruction for this record type.');
@@ -393,9 +392,8 @@ class QuickEditController extends Controller
         $this->deconstructParams(true, false);
         if ($this->recordProcess) {
             return $this->recordProcess->renderWith(self::class . '_preview');
-        } else {
-            return $this->httpError(404, 'Could not find preview results.');
         }
+        return $this->httpError(404, 'Could not find preview results.');
 
         // Logic for saving the edited item
     }
@@ -414,9 +412,8 @@ class QuickEditController extends Controller
             }
 
             return $this->redirect($this->recordProcess->CMSEditLink());
-        } else {
-            return $this->httpError(404, 'Could not find results.');
         }
+        return $this->httpError(404, 'Could not find results.');
     }
 
     public function acceptresultandupdate($request)
@@ -434,9 +431,8 @@ class QuickEditController extends Controller
             }
 
             return $this->redirect($this->recordProcess->CMSEditLink());
-        } else {
-            return $this->httpError(404, 'Could not find preview results.');
         }
+        return $this->httpError(404, 'Could not find preview results.');
     }
 
     public function rejectresult($request)
@@ -451,9 +447,8 @@ class QuickEditController extends Controller
             }
 
             return $this->redirect($this->recordProcess->CMSEditLink());
-        } else {
-            return $this->httpError(404, 'Could not find results.');
         }
+        return $this->httpError(404, 'Could not find results.');
     }
 
     /**
