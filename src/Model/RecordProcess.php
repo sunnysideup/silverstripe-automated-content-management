@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Sunnysideup\AutomatedContentManagement\Model;
 
+use SilverStripe\ORM\FieldType\DBField;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Forms\HTMLReadonlyField;
@@ -390,7 +391,7 @@ class RecordProcess extends DataObject
         }
 
         $obj = $record->dbObject($fieldName);
-        if (! $obj) {
+        if (!$obj instanceof DBField) {
             return null;
         }
 
