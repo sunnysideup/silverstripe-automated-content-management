@@ -24,7 +24,7 @@
     "silverstripe/framework": "^6.0",
     "silverstripe/versioned": "^3.0",
     "silverstripe/admin": "^3.0",
-    "openai-php/client": "^0.15",
+    "openai-php/client": "^0.22",
     "mozex/anthropic-php": "^1.1",
     "sunnysideup/ai-llm-connector": "dev-main",
     "sunnysideup/yes-no-any-filter": "dev-main",
